@@ -19,7 +19,7 @@ public class LeakyBucket {
         double currentWater = bucketContext.getCurrentWater();
 
         if (currentWater + requestWeight <= bucketContext.getCapacity()) {
-            bucketContext.setCurrentWater(currentWater += requestWeight);
+            bucketContext.setCurrentWater(currentWater + requestWeight);
             return true;
         }
         return false;
