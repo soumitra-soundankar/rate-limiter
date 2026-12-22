@@ -1,58 +1,135 @@
 package com.nft.rate_limiter.token_bucket;
 
 import com.nft.rate_limiter.request.Request;
+import com.nft.rate_limiter.request.Token;
 
-import java.util.List;
-import java.util.concurrent.*;
-import java.util.concurrent.atomic.AtomicInteger;
-import java.util.stream.IntStream;
+import java.time.LocalDateTime;
+import java.util.*;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ThreadLocalRandom;
+import java.util.concurrent.TimeUnit;
 
 public class TokenBucket {
 
-    public static void main(String[] args) throws InterruptedException {
+    final private int capacity;
 
-        int parallelCalls = 10;
-        Bucket loginBucket = new Bucket(5, 60000, "login");
+    final private long refillIntervalMillis;
 
-        System.out.println(loginBucket.getCapacity());
+    private final Map<String, ContextBucket> TOKENS = new ConcurrentHashMap<>();
 
-        int capacity = 5;
-        long refillIntervalMillis = 10_000L; // Long enough that no refill occurs during burst
-        String context = "concurrent-user";
-        int totalThreads = 20;
-
-        Bucket bucket = new Bucket(capacity, refillIntervalMillis, context);
-        ExecutorService executor = Executors.newFixedThreadPool(totalThreads);
-
-        CountDownLatch readyLatch = new CountDownLatch(totalThreads);
-        CountDownLatch startLatch = new CountDownLatch(1);
-        CountDownLatch doneLatch = new CountDownLatch(totalThreads);
-
-        AtomicInteger allowedCount = new AtomicInteger(0);
-        AtomicInteger rejectedCount = new AtomicInteger(0);
-        AtomicInteger unexpectedExceptions = new AtomicInteger(0);
-
-        for (int i = 0; i < totalThreads; i++) {
-            executor.submit(() -> {
-                readyLatch.countDown();
-                try {
-                    boolean allowed = bucket.tokenAvailable(new Request(context));
-                    if (allowed) {
-                        allowedCount.incrementAndGet();
-                    } else {
-                        rejectedCount.incrementAndGet();
-                    }
-                } catch (Throwable ex) {
-                    unexpectedExceptions.incrementAndGet();
-                } finally {
-                    doneLatch.countDown();
-                }
-            });
+    public TokenBucket(int capacity, long refillIntervalMillis, String context) {
+        if (capacity <= 0) {
+            throw new IllegalArgumentException("Capacity must be greater than 0");
         }
-
-        startLatch.countDown(); // Release all threads at once
-
-        executor.shutdown();
+        if (refillIntervalMillis <= 0) {
+            throw new IllegalArgumentException("Refill interval must be greater than 0");
+        }
+        this.capacity = capacity;
+        this.refillIntervalMillis = refillIntervalMillis;
+        init(context);
     }
 
+    private void init(String context) {
+        if (context == null || context.isBlank()) {
+            return;
+        }
+        TOKENS.computeIfAbsent(context, _ -> new ContextBucket(capacity, refillIntervalMillis));
+    }
+
+    public boolean isContextTokenExists(String context) {
+        if (context == null) {
+            return false;
+        }
+        ContextBucket contextBucket = TOKENS.get(context);
+        return contextBucket != null && !contextBucket.isEmpty();
+    }
+
+    public int getCapacity() {
+        return capacity;
+    }
+
+    public int getTokenCount(String context) {
+        if (context == null) {
+            return 0;
+        }
+        ContextBucket contextBucket = TOKENS.get(context);
+        return contextBucket != null ? contextBucket.size() : 0;
+    }
+
+    public synchronized boolean tryConsume(Request request) {
+        String context = request.getContext();
+        ContextBucket contextBucket = TOKENS.getOrDefault(context, new ContextBucket(capacity, refillIntervalMillis));
+        synchronized (contextBucket) {
+            if(contextBucket.isRefillRequired()) {
+                contextBucket.refill();
+            }
+            return useToken(contextBucket);
+        }
+    }
+
+    private boolean useToken( ContextBucket contextBucket) {
+        synchronized (contextBucket) {
+            if (!contextBucket.isEmpty()) {
+                contextBucket.useToken();
+                System.out.println(" 🚀 Hurray !! I got the access !!!! " + LocalDateTime.now()
+                        + " Thread " + Thread.currentThread().getName());
+                return true;
+            }
+            System.out.println(" ❌ No token exists !! Wait for the refresh !! ");
+            return false;
+        }
+    }
+}
+
+class ContextBucket {
+
+    private final Deque<Token> tokens;
+
+    private long lastRefillNanos;
+
+    private final long refillIntervalMillis;
+
+    private final int capacity;
+
+    ContextBucket(int capacity, long refillIntervalMillis) {
+        if (capacity <= 0) {
+            throw new IllegalArgumentException("Capacity must be greater than 0");
+        }
+        if (refillIntervalMillis <= 0) {
+            throw new IllegalArgumentException("Refill interval must be greater than 0");
+        }
+        this.capacity = capacity;
+        this.tokens = new ArrayDeque<>(capacity);
+        this.refillIntervalMillis = refillIntervalMillis;
+        refill();
+    }
+
+    protected synchronized void refill() {
+        for (int i = 0; i < capacity; i++) {
+            tokens.addLast(new Token(ThreadLocalRandom.current().nextLong(), LocalDateTime.now()));
+        }
+        lastRefillNanos = System.nanoTime();
+    }
+
+    protected synchronized boolean isRefillRequired() {
+        long elapsedNanos = System.nanoTime() - lastRefillNanos;
+        long intervalNanos = TimeUnit.MILLISECONDS.toNanos(this.refillIntervalMillis);
+        return elapsedNanos >= intervalNanos;
+    }
+
+    protected synchronized boolean useToken() {
+        if(!tokens.isEmpty()) {
+            tokens.pollFirst();
+            return true;
+        }
+        return false;
+    }
+
+    public synchronized boolean isEmpty() {
+        return tokens.isEmpty();
+    }
+
+    public synchronized int size() {
+        return tokens.size();
+    }
 }

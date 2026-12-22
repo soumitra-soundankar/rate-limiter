@@ -1,6 +1,7 @@
+package token_bucket;
 
 import com.nft.rate_limiter.request.Request;
-import com.nft.rate_limiter.token_bucket.Bucket;
+import com.nft.rate_limiter.token_bucket.TokenBucket;
 import org.junit.jupiter.api.Test;
 
 import java.util.concurrent.CountDownLatch;
@@ -11,7 +12,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.*;
 
-public class BucketTest {
+public class TokenBucketTest {
 
     @Test
     void concurrentRequests_shouldNotExceedCapacityBeforeRefill() throws InterruptedException {
@@ -20,7 +21,7 @@ public class BucketTest {
         String context = "concurrent-user";
         int totalThreads = 20;
 
-        Bucket bucket = new Bucket(capacity, refillIntervalMillis, context);
+        TokenBucket bucket = new TokenBucket(capacity, refillIntervalMillis, context);
         ExecutorService executor = Executors.newFixedThreadPool(totalThreads);
 
         CountDownLatch readyLatch = new CountDownLatch(totalThreads);
@@ -36,7 +37,7 @@ public class BucketTest {
                 readyLatch.countDown();
                 try {
                     assertTrue(startLatch.await(5, TimeUnit.SECONDS), "Timed out waiting to start");
-                    boolean allowed = bucket.tokenAvailable(new Request(context));
+                    boolean allowed = bucket.tryConsume(new Request(context));
                     if (allowed) {
                         allowedCount.incrementAndGet();
                     } else {
@@ -69,19 +70,19 @@ public class BucketTest {
         int capacity = 2;
         long refillIntervalMillis = 150L;
         String context = "refill-user";
-        Bucket bucket = new Bucket(capacity, refillIntervalMillis, context);
+        TokenBucket bucket = new TokenBucket(capacity, refillIntervalMillis, context);
 
-        assertTrue(bucket.tokenAvailable(new Request(context)));
-        assertTrue(bucket.tokenAvailable(new Request(context)));
+        assertTrue(bucket.tryConsume(new Request(context)));
+        assertTrue(bucket.tryConsume(new Request(context)));
 
-        assertFalse(bucket.tokenAvailable(new Request(context)));
+        assertFalse(bucket.tryConsume(new Request(context)));
 
         Thread.sleep(200L);
 
-        assertTrue(bucket.tokenAvailable(new Request(context)));
-        assertTrue(bucket.tokenAvailable(new Request(context)));
+        assertTrue(bucket.tryConsume(new Request(context)));
+        assertTrue(bucket.tryConsume(new Request(context)));
 
-        assertFalse(bucket.tokenAvailable(new Request(context)));
+        assertFalse(bucket.tryConsume(new Request(context)));
     }
 
 }
